@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Digit Recognizer</title>
+  <style>
+    :root { --ink: #1d1d1f; --muted: #6e6e73; --line: #d2d2d7; --accent: #3b5bdb; --bg: #f5f5f7; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+           color: var(--ink); background: var(--bg); }
+    main { max-width: 760px; margin: 0 auto; padding: 32px 20px 48px; }
+    h1 { font-size: 28px; margin: 0 0 6px; }
+    p.lead { color: var(--muted); margin: 0 0 24px; line-height: 1.5; }
+    .row { display: flex; gap: 24px; flex-wrap: wrap; }
+    .card { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+    .label { font-size: 13px; color: var(--muted); margin-bottom: 8px; }
+    #pad { width: 280px; height: 280px; border: 1px solid var(--line); border-radius: 8px;
+           touch-action: none; cursor: crosshair; display: block; background: #fff; }
+    button { margin-top: 12px; width: 100%; padding: 10px; font-size: 15px; border-radius: 8px;
+             border: 1px solid var(--line); background: #fff; cursor: pointer; }
+    button:hover { background: var(--bg); }
+    .side { flex: 1; min-width: 240px; display: flex; flex-direction: column; gap: 16px; }
+    #guess { font-size: 64px; font-weight: 700; line-height: 1; min-height: 64px; }
+    .bar { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 14px; }
+    .bar span:first-child { width: 14px; font-weight: 600; }
+    .track { flex: 1; height: 10px; background: var(--bg); border-radius: 5px; overflow: hidden; }
+    .fill { height: 100%; background: var(--accent); }
+    .bar span:last-child { width: 48px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+    #seen { width: 140px; height: 140px; image-rendering: pixelated; border-radius: 6px; background: #000; }
+    #status { font-size: 13px; color: var(--muted); }
+    footer { margin-top: 32px; font-size: 13px; color: var(--muted); line-height: 1.6; }
+    a { color: var(--accent); }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Digit Recognizer</h1>
+  <p class="lead">Draw one digit (0–9), big and in the middle. A small convolutional neural network,
+    trained on MNIST in PyTorch, guesses it. The model runs in your browser; nothing is sent anywhere.</p>
+
+  <div class="row">
+    <div class="card">
+      <div class="label">Draw here</div>
+      <canvas id="pad" width="280" height="280"></canvas>
+      <button id="clear">Clear</button>
+    </div>
+    <div class="side">
+      <div class="card">
+        <div class="label">Model's guess</div>
+        <div id="guess"></div>
+        <div id="bars"></div>
+        <div id="status">Loading model…</div>
+      </div>
+      <div class="card">
+        <div class="label">What the model sees (28×28)</div>
+        <canvas id="seen" width="28" height="28"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <footer>
+    Your drawing is flipped to white on black, cropped, shrunk to fit 20×20 and centered, the same way the
+    MNIST digits were prepared. Source, training code and tests:
+    <a href="https://github.com/kyraofx/mini-digit-recognizer">github.com/kyraofx/mini-digit-recognizer</a>.
+    Part of <a href="https://github.com/kyraofx/workshop">Workshop</a>.
+  </footer>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.min.js"></script>
+<script src="preprocess.js"></script>
+<script>
+  const pad = document.getElementById("pad");
+  const ctx = pad.getContext("2d", { willReadFrequently: true });
+  const seen = document.getElementById("seen").getContext("2d");
+  const statusEl = document.getElementById("status");
+  const guessEl = document.getElementById("guess");
+  const barsEl = document.getElementById("bars");
+  let session = null;
+
+  function clearPad() {
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, pad.width, pad.height);
+    seen.fillStyle = "#000";
+    seen.fillRect(0, 0, 28, 28);
+    guessEl.textContent = "";
+    barsEl.innerHTML = "";
+  }
+  clearPad();
+
+  // Drawing with mouse, pen or finger.
+  ctx.lineWidth = 18;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = "#000";
+  let drawing = false;
+  function point(e) {
+    const r = pad.getBoundingClientRect();
+    return [(e.clientX - r.left) * pad.width / r.width, (e.clientY - r.top) * pad.height / r.height];
+  }
+  pad.addEventListener("pointerdown", (e) => {
+    drawing = true;
+    pad.setPointerCapture(e.pointerId);
+    const [x, y] = point(e);
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + 0.1, y);
+    ctx.stroke();
+  });
+  pad.addEventListener("pointermove", (e) => {
+    if (!drawing) return;
+    const [x, y] = point(e);
+    ctx.lineTo(x, y);
+    ctx.stroke();
+  });
+  const stop = () => { if (drawing) { drawing = false; predict(); } };
+  pad.addEventListener("pointerup", stop);
+  pad.addEventListener("pointercancel", stop);
+  document.getElementById("clear").addEventListener("click", clearPad);
+
+  async function predict() {
+    if (!session) return;
+    const { data } = ctx.getImageData(0, 0, pad.width, pad.height);
+    const digit = toMnist(data, pad.width, pad.height);
+    if (!digit) { guessEl.textContent = ""; barsEl.innerHTML = ""; return; }
+
+    // Show exactly what the model gets.
+    const img = seen.createImageData(28, 28);
+    for (let i = 0; i < 784; i++) {
+      const v = Math.round(digit[i] * 255);
+      img.data.set([v, v, v, 255], i * 4);
+    }
+    seen.putImageData(img, 0, 0);
+
+    const input = new ort.Tensor("float32", normalize(digit), [1, 1, 28, 28]);
+    const output = await session.run({ image: input });
+    const probs = softmax(Array.from(output.scores.data));
+    const top = probs.map((p, d) => [d, p]).sort((a, b) => b[1] - a[1]).slice(0, 3);
+
+    guessEl.textContent = top[0][0];
+    barsEl.innerHTML = top.map(([d, p]) =>
+      `<div class="bar"><span>${d}</span><div class="track"><div class="fill" style="width:${(p * 100).toFixed(1)}%"></div></div><span>${(p * 100).toFixed(1)}%</span></div>`
+    ).join("");
+  }
+
+  ort.InferenceSession.create("digit_cnn.onnx")
+    .then((s) => { session = s; statusEl.textContent = "Model loaded. Draw a digit."; })
+    .catch((err) => { statusEl.textContent = "Could not load the model: " + err.message; });
+</script>
+</body>
+</html>

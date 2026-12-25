@@ -5,6 +5,8 @@ by their center of mass. A drawing from the page is none of those, so the model 
 guessing on data it never saw (distribution shift). These steps make the drawing match.
 """
 
+import math
+
 import numpy as np
 from PIL import Image
 
@@ -44,7 +46,7 @@ def to_mnist(image: np.ndarray) -> np.ndarray | None:
     # 3. Shrink so the longer side is 20 pixels, keeping the shape (a 1 stays thin).
     height, width = digit.shape
     scale = 20 / max(height, width)
-    new_size = (max(1, round(width * scale)), max(1, round(height * scale)))
+    new_size = (max(1, math.floor(width * scale + 0.5)), max(1, math.floor(height * scale + 0.5)))
     small = Image.fromarray(digit.astype(np.uint8)).resize(new_size, Image.LANCZOS)
     small = np.asarray(small, dtype=np.float32)
 
@@ -65,8 +67,9 @@ def shift_to_center_of_mass(canvas: np.ndarray) -> np.ndarray:
     ys, xs = np.indices(canvas.shape)
     center_y = (ys * canvas).sum() / total
     center_x = (xs * canvas).sum() / total
-    dy = int(round(13.5 - center_y))
-    dx = int(round(13.5 - center_x))
+    # Round halves up (like JavaScript's Math.round) so the web page matches exactly.
+    dy = math.floor(13.5 - center_y + 0.5)
+    dx = math.floor(13.5 - center_x + 0.5)
     shifted = np.zeros_like(canvas)
     src_y = slice(max(0, -dy), min(28, 28 - dy))
     dst_y = slice(max(0, dy), min(28, 28 + dy))
