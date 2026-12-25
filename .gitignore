@@ -1,0 +1,7 @@
+.venv
+.venv.nosync/
+data/
+__pycache__/
+.pytest_cache/
+.gradio/
+.DS_Store
